@@ -23,6 +23,7 @@ details,#card{border:1px solid var(--line);border-radius:12px;padding:8px;margin
 #hud{display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;font:700 14px monospace;text-align:center;margin:6px 0}
 #hud div{border:1px solid var(--line);border-radius:8px;padding:4px}#hud small{display:block;font:11px system-ui}#hud .wide{grid-column:1/-1}
 #wrap.full{position:fixed;inset:0;z-index:999;background:var(--bg);display:flex;flex-direction:column;padding:6px}#wrap.full #map{flex:1;height:auto}
+#map{touch-action:none}
 </style></head><body>
 <header><i class="fa-solid fa-road-bridge"></i>Road Stakeout</header>
 <details open><summary><b>Setup</b></summary>
@@ -43,6 +44,7 @@ details,#card{border:1px solid var(--line);border-radius:12px;padding:8px;margin
 <div id="dist">--</div><div id="info">Load points, then press Start.</div>
 </div>
 <div class="row"><button id="fit"><i class="fa-solid fa-road"></i>Fit line to road</button></div>
+<div style="text-align:center;font-size:13px">Move line 1 m</div><div class="row"><button id="mW"><i class="fa-solid fa-arrow-left"></i>W</button><button id="mN"><i class="fa-solid fa-arrow-up"></i>N</button><button id="mS"><i class="fa-solid fa-arrow-down"></i>S</button><button id="mE"><i class="fa-solid fa-arrow-right"></i>E</button></div>
 <div id="wrap"><div id="hud"><div><small>Speed km/h</small><span id="h1">-</span></div><div><small>GPS ± m</small><span id="h2">-</span></div><div><small>To point m</small><span id="h3">-</span></div><div class="wide" id="h4">Press Start for your position</div></div>
 <div id="map"></div>
 <div class="row"><button id="fs"><i class="fa-solid fa-expand"></i>Full page map</button><button id="fol"><i class="fa-solid fa-location-arrow"></i>Follow me off</button></div></div>
@@ -109,7 +111,7 @@ function draw(){const p=S.pts[$('pt').value],s=state();
  L.circleMarker(t,{radius:12,color:'#ea580c',weight:4,fill:false,interactive:false}).addTo(live);
  if(u){L.circle(u,{radius:me.acc,color:'#38bdf8',weight:1,interactive:false}).addTo(live);L.circleMarker(u,{radius:8,color:'#fff',fillColor:'#0284c7',fillOpacity:1,interactive:false}).addTo(live);L.polyline([u,t],{color:'#ea580c',dashArray:'8 8',interactive:false}).addTo(live);
   $('coord').textContent='You: '+NE(me.e+S.dE,me.n+S.dN)}
- const v=[all,$('pt').value,S.dE,S.al.length,s?Math.round(Math.log2(s.d+1)):''].join();
+ const v=[all,$('pt').value,S.al.length,!!u].join();
  if(v!=view){view=v;if(all&&LL.length)map.fitBounds(LL);else if(u)map.fitBounds([u,t],{padding:[40,40],maxZoom:21});else map.setView(t,20)}
  document.body.className=s&&s.hit?'hit':'';
  const head=`<b>${esc(p.id)}</b><br>${NE(p.e,p.n)}<br>Level ${esc(p.z||'-')}, ${chain(p.e,p.n)}<br>`;
@@ -177,7 +179,7 @@ function hud(){if(!me)return;const E=me.e+S.dE,N=me.n+S.dN,s=state(),old=(Date.n
  $('h1').textContent=(me.speed*3.6).toFixed(1);$('h2').textContent=me.acc.toFixed(me.acc<1?2:1);
  $('h2').style.color=me.acc<=.1?'#16a34a':me.acc<=3?'#d97706':'#dc2626';$('h3').textContent=s?s.d.toFixed(2):'-';
  $('h4').textContent=`N ${N.toFixed(3)}  E ${E.toFixed(3)} |${chain(E,N)||' no alignment'} | ${buf.length} avg${old>5?' | NO NEW FIX '+old.toFixed(0)+' s':''}`}
-const base2=draw;draw=function(){base2();if(follow&&me&&!all)map.panTo(toLL(me.e,me.n),{animate:false});hud()};setInterval(hud,1000);
+const base2=draw;draw=function(){base2();if(follow&&me&&!all&&!touching)map.panTo(toLL(me.e,me.n),{animate:false});hud()};setInterval(hud,1000);
 $('fs').onclick=()=>{const f=$('wrap').classList.toggle('full');$('fs').innerHTML=f?'<i class="fa-solid fa-compress"></i>Exit full page':'<i class="fa-solid fa-expand"></i>Full page map';map.invalidateSize()};
 $('fol').onclick=()=>{follow=!follow;$('fol').innerHTML=`<i class="fa-solid fa-location-arrow"></i>Follow me ${follow?'on':'off'}`;draw()};
 let fitting=false;
@@ -187,8 +189,10 @@ map.on('click',ev=>{if(!fitting)return;fitting=false;const[gx,gy]=toGrid(ev.latl
  if(bd>60){alert('That tap is more than 60 m from the line. Try again.');return}
  S.dE=q[0]-gx;S.dN=q[1]-gy;S.src='map';save();view='';draw();alert(`Line moved ${bd.toFixed(1)} m. This is a map fit, good to a few metres only. Calibrate on a control point before setting out.`)});
 const base3=draw;draw=function(){base3();if(S.src=='map'&&(S.dE||S.dN))$('h4').textContent+=' | MAP FIT ONLY'};
+let touching=false;$('map').addEventListener('touchstart',()=>touching=true,{passive:true});$('map').addEventListener('touchend',()=>touching=false,{passive:true});
+[['N',0,-1],['S',0,1],['E',-1,0],['W',1,0]].forEach(([k,x,y])=>$('m'+k).onclick=()=>{S.dE+=x;S.dN+=y;S.src='map';save();draw()});
 setInterval(()=>{const s=state();hold(s&&s.hit);if(s&&!s.hit&&s.d<=+$('near').value){const gap=150+600*s.d/+$('near').value;if(Date.now()-last>gap){last=Date.now();tone(880,.08)}}},100);
-const orient=e=>{if(e.webkitCompassHeading!=null)compass=e.webkitCompassHeading;else if(e.absolute&&e.alpha!=null)compass=360-e.alpha;draw()};
+let lastTurn=0;const orient=e=>{if(e.webkitCompassHeading!=null)compass=e.webkitCompassHeading;else if(e.absolute&&e.alpha!=null)compass=360-e.alpha;if(Date.now()-lastTurn>300){lastTurn=Date.now();draw()}};
 $('go').onclick=async()=>{ac=ac||new AudioContext();ac.resume();tone(880,.1);
  try{await DeviceOrientationEvent.requestPermission?.()}catch(e){}
  addEventListener('deviceorientationabsolute',orient);addEventListener('deviceorientation',orient);
