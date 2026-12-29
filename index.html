@@ -18,6 +18,8 @@ details,#card{border:1px solid var(--line);border-radius:12px;padding:8px;margin
 #arrow{font-size:44px;text-align:center;color:var(--hi)}#arrow i{display:inline-block;transition:transform .2s}
 .hit #card{background:#157a3c;color:#fff}.hit #dist,.hit #arrow{color:#fff}
 #go{background:#c2410c;font-size:20px}
+.lb{background:rgba(0,0,0,.7);border:0;color:#fff;font-size:11px;padding:1px 4px;box-shadow:none}.lb:before{display:none}
+#coord{font:700 13px monospace;text-align:center;padding:5px}.leaflet-popup-content{color:#111;font-size:14px}.leaflet-popup-content button{width:100%}
 </style></head><body>
 <header><i class="fa-solid fa-road-bridge"></i>Road Stakeout</header>
 <details open><summary><b>Setup</b></summary>
@@ -37,6 +39,10 @@ details,#card{border:1px solid var(--line);border-radius:12px;padding:8px;margin
 <div id="dist">--</div><div id="info">Load points, then press Start.</div>
 </div>
 <div id="map"></div>
+<div id="coord">Tap the map for N, E</div>
+<div class="row"><button id="lab"><i class="fa-solid fa-tags"></i>Labels on</button><button id="zp"><i class="fa-solid fa-magnifying-glass-location"></i>Zoom to point</button></div>
+<div class="row"><button id="nn"><i class="fa-solid fa-location-crosshairs"></i>Nearest point</button><button id="mark"><i class="fa-solid fa-flag-checkered"></i>Mark staked</button></div>
+<div class="row"><button id="rep"><i class="fa-solid fa-file-csv"></i>Export staked</button><button id="uncal"><i class="fa-solid fa-eraser"></i>Reset calibration</button></div>
 <div class="row"><button id="go"><i class="fa-solid fa-play"></i>Start</button><button id="mute"><i class="fa-solid fa-volume-high"></i>Sound on</button></div>
 <script>
 const $=i=>document.getElementById(i),R=Math.PI/180;
@@ -71,25 +77,48 @@ function tone(freq,dur){if(!ac||muted)return;const o=ac.createOscillator();o.fre
 function hold(on){if(on&&!osc&&ac&&!muted){osc=ac.createOscillator();osc.type='square';osc.frequency.value=1760;osc.connect(ac.destination);osc.start()}else if(!on&&osc){osc.stop();osc=null}}
 function state(){const p=S.pts[$('pt').value];if(!p||!me)return null;const x=p.e-(me.e+S.dE),y=p.n-(me.n+S.dN),d=Math.hypot(x,y),tol=+$('tol').value;
  const good=me.acc<=Math.max(tol*2,.1);return{p,x,y,d,good,hit:good&&d<=tol}}
-const map=L.map('map',{maxZoom:22}).setView([-13.5,34],6),layer=L.layerGroup().addTo(map),live=L.layerGroup().addTo(map);
+const map=L.map('map',{maxZoom:22,preferCanvas:true}).setView([-13.5,34],6),layer=L.layerGroup().addTo(map),labels=L.layerGroup().addTo(map),live=L.layerGroup().addTo(map);
 L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:22,maxNativeZoom:18,attribution:'Imagery © Esri and contributors'}).addTo(map);
-let sig='',view='';const at=(e,n)=>toLL(e-S.dE,n-S.dN);
+L.control.scale({imperial:false}).addTo(map);
+let sig='',view='',LL=[],showLab=true;const at=(e,n)=>toLL(e-S.dE,n-S.dN),key=q=>q.id+'|'+q.e;
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+const NE=(e,n)=>`N ${n.toFixed(3)}  E ${e.toFixed(3)}`;
+function details(i){const q=S.pts[i],d=document.createElement('div');
+ d.innerHTML=`<b>${esc(q.id)}</b> ${esc(q.d)}<br>N ${q.n.toFixed(3)}<br>E ${q.e.toFixed(3)}<br>Level ${esc(q.z||'-')}<br>${chain(q.e,q.n)}${S.done?.[key(q)]?'<br><b>Staked</b>':''}<br><button><i class="fa-solid fa-bullseye"></i> Stake out</button>`;
+ d.querySelector('button').onclick=()=>{map.closePopup();pick(i);$('go').click()};
+ L.popup().setLatLng(LL[i]).setContent(d).openOn(map)}
+function pick(i){$('find').value='';list();$('pt').value=i;all=false;view='';draw()}
+function names(){labels.clearLayers();if(!showLab||map.getZoom()<19)return;const bb=map.getBounds();let c=0;
+ for(let i=0;i<LL.length&&c<120;i++)if(bb.contains(LL[i])){c++;L.tooltip({permanent:true,direction:'right',className:'lb'}).setLatLng(LL[i]).setContent(esc(S.pts[i].id)).addTo(labels)}}
+map.on('moveend',names);
+map.on('click',e=>{const[x,y]=toGrid(e.latlng.lat,e.latlng.lng);$('coord').textContent='Tapped: '+NE(x+S.dE,y+S.dN)});
 function draw(){const p=S.pts[$('pt').value],s=state();
- const k=[S.pts.length,S.al.length,S.pts[0]?.e,S.al[0]?.e,S.dE,S.dN,$('datum').value,$('zone').value,$('pt').value].join();
- if(k!=sig){sig=k;layer.clearLayers();
-  L.polyline(S.al.map(a=>at(a.e,a.n)),{color:'#fbbf24',weight:4}).addTo(layer);
-  S.pts.forEach((q,i)=>L.circleMarker(at(q.e,q.n),{radius:q===p?11:6,color:'#fff',weight:2,fillColor:q===p?'#ea580c':'#14342b',fillOpacity:1}).bindTooltip(q.id+' '+q.d).on('click',()=>{$('find').value='';list();$('pt').value=i;all=false;draw()}).addTo(layer))}
+ const k=[S.pts.length,S.al.length,S.pts[0]?.e,S.al[0]?.e,S.dE,S.dN,$('datum').value,$('zone').value,Object.keys(S.done||{}).length].join();
+ if(k!=sig){sig=k;layer.clearLayers();LL=S.pts.map(q=>at(q.e,q.n));
+  L.polyline(S.al.map(a=>at(a.e,a.n)),{color:'#fbbf24',weight:3}).addTo(layer);
+  S.pts.forEach((q,i)=>L.circleMarker(LL[i],{radius:6,color:'#fff',weight:1,fillColor:S.done?.[key(q)]?'#22c55e':'#14342b',fillOpacity:1}).on('click',()=>details(i)).addTo(layer));names()}
  live.clearLayers();if(!p)return;
  const t=at(p.e,p.n),u=me&&toLL(me.e,me.n);
- if(u){L.circle(u,{radius:me.acc,color:'#38bdf8',weight:1}).addTo(live);L.circleMarker(u,{radius:8,color:'#fff',fillColor:'#0284c7',fillOpacity:1}).addTo(live);L.polyline([u,t],{color:'#ea580c',dashArray:'8 8'}).addTo(live)}
+ L.circleMarker(t,{radius:12,color:'#ea580c',weight:4,fill:false,interactive:false}).addTo(live);
+ if(u){L.circle(u,{radius:me.acc,color:'#38bdf8',weight:1,interactive:false}).addTo(live);L.circleMarker(u,{radius:8,color:'#fff',fillColor:'#0284c7',fillOpacity:1,interactive:false}).addTo(live);L.polyline([u,t],{color:'#ea580c',dashArray:'8 8',interactive:false}).addTo(live);
+  $('coord').textContent='You: '+NE(me.e+S.dE,me.n+S.dN)}
  const v=[all,$('pt').value,S.dE,S.al.length,s?Math.round(Math.log2(s.d+1)):''].join();
- if(v!=view){view=v;if(all&&S.al.length)map.fitBounds(S.al.map(a=>at(a.e,a.n)));else if(u)map.fitBounds([u,t],{padding:[40,40],maxZoom:21});else map.setView(t,18)}
+ if(v!=view){view=v;if(all&&LL.length)map.fitBounds(LL);else if(u)map.fitBounds([u,t],{padding:[40,40],maxZoom:21});else map.setView(t,20)}
  document.body.className=s&&s.hit?'hit':'';
- if(!s){$('dist').textContent='--';$('info').textContent=p.id+' '+p.d+chain(p.e,p.n)+(gpsMsg?'. '+gpsMsg:'');return}
+ const head=`<b>${esc(p.id)}</b><br>${NE(p.e,p.n)}<br>Level ${esc(p.z||'-')}, ${chain(p.e,p.n)}<br>`;
+ if(!s){$('dist').textContent='--';$('info').innerHTML=head+gpsMsg;return}
  const brg=(Math.atan2(s.x,s.y)/R+360)%360,hd=me.course??compass??0;
  $('arrow').firstChild.style.transform=`rotate(${brg-hd}deg)`;
  $('dist').textContent=s.d<10?s.d.toFixed(2)+' m':s.d.toFixed(0)+' m';
- $('info').innerHTML=(s.hit?'<b>Point reached</b><br>':'')+`Bearing ${brg.toFixed(0)}°, go N ${s.y.toFixed(2)}, E ${s.x.toFixed(2)}<br>GPS accuracy ±${me.acc.toFixed(2)} m${s.good?'':' (too coarse to mark)'}<br>${chain(p.e,p.n)}`}
+ $('info').innerHTML=(s.hit?'<b>POINT REACHED</b><br>':'')+head+`Bearing ${brg.toFixed(0)}°, go ${s.y>0?'North':'South'} ${Math.abs(s.y).toFixed(2)}, ${s.x>0?'East':'West'} ${Math.abs(s.x).toFixed(2)}<br>GPS ±${me.acc.toFixed(2)} m${s.good?'':' (too coarse to mark)'}`}
+$('lab').onclick=()=>{showLab=!showLab;$('lab').innerHTML=`<i class="fa-solid fa-tags"></i>Labels ${showLab?'on':'off'}`;names()};
+$('zp').onclick=()=>{const p=S.pts[$('pt').value];if(p){all=false;map.setView(at(p.e,p.n),21)}};
+$('nn').onclick=()=>{if(!me){alert('Press Start and wait for GPS first.');return}let best=-1,bd=1e12;S.pts.forEach((q,i)=>{const d=Math.hypot(q.e-me.e-S.dE,q.n-me.n-S.dN);if(d<bd&&!S.done?.[key(q)]){bd=d;best=i}});if(best>=0)pick(best)};
+$('mark').onclick=()=>{const s=state();if(!s){alert('No GPS position yet.');return}
+ if(!confirm(`Mark ${s.p.id} staked? Off by ${s.d.toFixed(2)} m, GPS ±${me.acc.toFixed(2)} m`))return;
+ (S.done=S.done||{})[key(s.p)]=[s.p.id,s.p.e,s.p.n,(me.e+S.dE).toFixed(3),(me.n+S.dN).toFixed(3),s.d.toFixed(3),me.acc.toFixed(2),new Date().toISOString()];save();draw()};
+$('rep').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['point,design_E,design_N,staked_E,staked_N,off_m,gps_accuracy_m,time\n'+Object.values(S.done||{}).join('\n')],{type:'text/csv'}));a.download='staked.csv';a.click()};
+$('uncal').onclick=()=>{S.dE=S.dN=0;save();draw()};
 setInterval(()=>{const s=state();hold(s&&s.hit);if(s&&!s.hit&&s.d<=+$('near').value){const gap=150+600*s.d/+$('near').value;if(Date.now()-last>gap){last=Date.now();tone(880,.08)}}},100);
 const orient=e=>{if(e.webkitCompassHeading!=null)compass=e.webkitCompassHeading;else if(e.absolute&&e.alpha!=null)compass=360-e.alpha;draw()};
 $('go').onclick=async()=>{ac=ac||new AudioContext();ac.resume();tone(880,.1);
