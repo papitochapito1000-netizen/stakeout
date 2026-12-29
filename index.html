@@ -42,6 +42,7 @@ details,#card{border:1px solid var(--line);border-radius:12px;padding:8px;margin
 <div id="card"><div id="arrow"><i class="fa-solid fa-arrow-up"></i></div>
 <div id="dist">--</div><div id="info">Load points, then press Start.</div>
 </div>
+<div class="row"><button id="fit"><i class="fa-solid fa-road"></i>Fit line to road</button></div>
 <div id="wrap"><div id="hud"><div><small>Speed km/h</small><span id="h1">-</span></div><div><small>GPS ± m</small><span id="h2">-</span></div><div><small>To point m</small><span id="h3">-</span></div><div class="wide" id="h4">Press Start for your position</div></div>
 <div id="map"></div>
 <div class="row"><button id="fs"><i class="fa-solid fa-expand"></i>Full page map</button><button id="fol"><i class="fa-solid fa-location-arrow"></i>Follow me off</button></div></div>
@@ -124,7 +125,7 @@ $('mark').onclick=()=>{const s=state();if(!s){alert('No GPS position yet.');retu
  if(!confirm(`Mark ${s.p.id} staked? Off by ${s.d.toFixed(2)} m, GPS ±${me.acc.toFixed(2)} m`))return;
  (S.done=S.done||{})[key(s.p)]=[s.p.id,s.p.e,s.p.n,(me.e+S.dE).toFixed(3),(me.n+S.dN).toFixed(3),s.d.toFixed(3),me.acc.toFixed(2),new Date().toISOString()];save();draw()};
 $('rep').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['point,design_E,design_N,staked_E,staked_N,off_m,gps_accuracy_m,time\n'+Object.values(S.done||{}).join('\n')],{type:'text/csv'}));a.download='staked.csv';a.click()};
-$('uncal').onclick=()=>{S.dE=S.dN=0;save();draw()};
+$('uncal').onclick=()=>{S.dE=S.dN=0;S.src='';save();draw()};
 function parseDXF(t){const L=t.split(/\r?\n/),ents=[],blocks={};let sec='',blk=null,cur=null,poly=null;
  const push=o=>{if(!o)return;const k=o.type;
   if(k=='SECTION'){sec=o[2];return}if(k=='BLOCK'){blk=blocks[o[2]]={base:[+o[10]||0,+o[20]||0],list:[]};return}if(k=='ENDBLK'){blk=null;return}
@@ -179,6 +180,13 @@ function hud(){if(!me)return;const E=me.e+S.dE,N=me.n+S.dN,s=state(),old=(Date.n
 const base2=draw;draw=function(){base2();if(follow&&me&&!all)map.panTo(toLL(me.e,me.n),{animate:false});hud()};setInterval(hud,1000);
 $('fs').onclick=()=>{const f=$('wrap').classList.toggle('full');$('fs').innerHTML=f?'<i class="fa-solid fa-compress"></i>Exit full page':'<i class="fa-solid fa-expand"></i>Full page map';map.invalidateSize()};
 $('fol').onclick=()=>{follow=!follow;$('fol').innerHTML=`<i class="fa-solid fa-location-arrow"></i>Follow me ${follow?'on':'off'}`;draw()};
+let fitting=false;
+$('fit').onclick=()=>{if(S.al.length<2){alert('Load the alignment CSV first.');return}fitting=true;follow=false;alert('Zoom in, then tap the CENTRE of the real road beside the yellow line.')};
+map.on('click',ev=>{if(!fitting)return;fitting=false;const[gx,gy]=toGrid(ev.latlng.lat,ev.latlng.lng),x=gx+S.dE,y=gy+S.dN;let bd=1e12,q;
+ for(let i=1;i<S.al.length;i++){const a=S.al[i-1],b=S.al[i],u=b.e-a.e,w=b.n-a.n,t=Math.max(0,Math.min(1,((x-a.e)*u+(y-a.n)*w)/(u*u+w*w||1))),c=[a.e+t*u,a.n+t*w],d=Math.hypot(c[0]-x,c[1]-y);if(d<bd){bd=d;q=c}}
+ if(bd>60){alert('That tap is more than 60 m from the line. Try again.');return}
+ S.dE=q[0]-gx;S.dN=q[1]-gy;S.src='map';save();view='';draw();alert(`Line moved ${bd.toFixed(1)} m. This is a map fit, good to a few metres only. Calibrate on a control point before setting out.`)});
+const base3=draw;draw=function(){base3();if(S.src=='map'&&(S.dE||S.dN))$('h4').textContent+=' | MAP FIT ONLY'};
 setInterval(()=>{const s=state();hold(s&&s.hit);if(s&&!s.hit&&s.d<=+$('near').value){const gap=150+600*s.d/+$('near').value;if(Date.now()-last>gap){last=Date.now();tone(880,.08)}}},100);
 const orient=e=>{if(e.webkitCompassHeading!=null)compass=e.webkitCompassHeading;else if(e.absolute&&e.alpha!=null)compass=360-e.alpha;draw()};
 $('go').onclick=async()=>{ac=ac||new AudioContext();ac.resume();tone(880,.1);
@@ -196,7 +204,7 @@ $('demo').onclick=()=>{S={pts:[],al:[],dE:0,dN:0};
   ['ABUT A','PIER','ABUT B'].forEach((part,i)=>[-4,0,4].forEach((o,j)=>{const t=(i-1)*12;S.pts.push({id:`BR${b+1}-${i*3+j+1}`,d:part+' CASING '+(j+1),e:a.e+x*t-y*o,n:a.n+y*t+x*o,z:''})}))});
  $('find').value='';save();list()};
 $('mute').onclick=()=>{muted=!muted;hold(false);$('mute').innerHTML=muted?'<i class="fa-solid fa-volume-xmark"></i>Sound off':'<i class="fa-solid fa-volume-high"></i>Sound on'};
-$('cal').onclick=()=>{const p=S.pts[$('pt').value];if(!p||!me)return;S.dE=p.e-me.e;S.dN=p.n-me.n;save();draw()};
+$('cal').onclick=()=>{const p=S.pts[$('pt').value];if(!p||!me)return;S.dE=p.e-me.e;S.dN=p.n-me.n;S.src='control';save();draw()};
 $('kml').onclick=()=>{const x=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;'),ll=(e,n)=>{const[a,o]=toLL(e,n);return o.toFixed(8)+','+a.toFixed(8)};
  const k=`<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document>`+S.pts.map(p=>`<Placemark><name>${x(p.id+' '+p.d)}</name><description>${chain(p.e,p.n)}</description><Point><coordinates>${ll(p.e,p.n)}</coordinates></Point></Placemark>`).join('')+(S.al.length?`<Placemark><name>Alignment</name><LineString><tessellate>1</tessellate><coordinates>${S.al.map(a=>ll(a.e,a.n)).join(' ')}</coordinates></LineString></Placemark>`:'')+'</Document></kml>';
  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([k],{type:'application/vnd.google-earth.kml+xml'}));a.download='road.kml';a.click()};
