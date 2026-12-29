@@ -1,0 +1,102 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Road stakeout</title>
+<style>
+:root{--bg:#fff;--fg:#14211c;--line:#b9c4bd;--hi:#c2410c;--ok:#157a3c;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#101815;--fg:#eef4f0;--line:#3a4a42;--hi:#fb923c;--ok:#4ade80;color-scheme:dark}}
+body{margin:0;padding:10px;background:var(--bg);color:var(--fg);font:16px system-ui,sans-serif;max-width:520px;margin:auto}
+button,select,input{font:inherit;color:var(--fg);background:var(--bg);border:2px solid var(--line);border-radius:6px;padding:9px;box-sizing:border-box}
+button{font-weight:700}.row{display:flex;gap:6px;margin:6px 0}.row>*{flex:1;min-width:0}
+#dist{font-size:52px;font-weight:800;text-align:center;font-variant-numeric:tabular-nums}
+#info{text-align:center}canvas{width:100%;aspect-ratio:1;border:2px solid var(--line);border-radius:6px}
+.hit #dist{color:var(--ok)}label{font-size:13px}
+</style></head><body>
+<details open><summary><b>Setup</b></summary>
+<div class="row"><button id="demo">Load 30 km trial road</button></div>
+<p><label>Points CSV (point, easting, northing, level, description)<br><input type="file" id="fp" accept=".csv,.txt"></label></p>
+<p><label>Alignment CSV (chainage, easting, northing)<br><input type="file" id="fa" accept=".csv,.txt"></label></p>
+<div class="row"><select id="order"><option value="EN">E then N</option><option value="NE">N then E</option></select>
+<select id="datum"><option value="arc">Arc 1950 (Malawi)</option><option value="wgs">WGS84</option></select>
+<select id="zone"><option>35</option><option selected>36</option><option>37</option></select></div>
+<div class="row"><label>Reached within (m)<input id="tol" type="number" step="0.01" value="0.05" style="width:100%"></label>
+<label>Start beeping at (m)<input id="near" type="number" step="0.5" value="2" style="width:100%"></label></div>
+<div class="row"><button id="cal">Calibrate on this point</button><button id="kml">Save for Google Earth</button></div>
+</details>
+<div class="row"><input id="find" placeholder="Search, e.g. casing"><select id="pt"></select></div>
+<div class="row"><button id="view">Show whole road</button></div>
+<div id="dist">--</div><div id="info">Load points, then press Start.</div>
+<canvas id="c" width="600" height="600"></canvas>
+<div class="row"><button id="go">Start</button><button id="mute">Sound on</button></div>
+<script>
+const $=i=>document.getElementById(i),R=Math.PI/180;
+let S={pts:[],al:[],dE:0,dN:0},me=null,all=false,gpsMsg='',watch,compass=null,ac,muted=false,osc,last=0;
+try{S=JSON.parse(localStorage.stake)||S}catch(e){}
+const save=()=>{try{localStorage.stake=JSON.stringify(S)}catch(e){}};
+function toGrid(lat,lon){
+ let a=6378137,f=1/298.257223563,p=lat*R,l=lon*R;
+ if($('datum').value=='arc'){
+  let e=f*(2-f),N=a/Math.sqrt(1-e*Math.sin(p)**2);
+  let X=N*Math.cos(p)*Math.cos(l)+161,Y=N*Math.cos(p)*Math.sin(l)+73,Z=N*(1-e)*Math.sin(p)+317;
+  a=6378249.145;f=1/293.4663077;e=f*(2-f);
+  let h=Math.hypot(X,Y);l=Math.atan2(Y,X);p=Math.atan2(Z,h*(1-e));
+  for(let i=0;i<5;i++){N=a/Math.sqrt(1-e*Math.sin(p)**2);p=Math.atan2(Z+e*N*Math.sin(p),h)}
+ }
+ const e=f*(2-f),q=e/(1-e),N=a/Math.sqrt(1-e*Math.sin(p)**2),T=Math.tan(p)**2,C=q*Math.cos(p)**2,A=Math.cos(p)*(l-($('zone').value*6-183)*R);
+ const M=a*((1-e/4-3*e*e/64-5*e**3/256)*p-(3*e/8+3*e*e/32+45*e**3/1024)*Math.sin(2*p)+(15*e*e/256+45*e**3/1024)*Math.sin(4*p)-35*e**3/3072*Math.sin(6*p));
+ return [500000+.9996*N*(A+(1-T+C)*A**3/6+(5-18*T+T*T+72*C-58*q)*A**5/120),
+  1e7+.9996*(M+N*Math.tan(p)*(A*A/2+(5-T+9*C+4*C*C)*A**4/24+(61-58*T+T*T+600*C-330*q)*A**6/720))];
+}
+function toLL(E,N){let lat=(N-1e7)/110600,lon=$('zone').value*6-183+(E-500000)/(111320*Math.cos(lat*R));
+ for(let i=0;i<8;i++){const g=toGrid(lat,lon);lat+=(N-g[1])/110600;lon+=(E-g[0])/(111320*Math.cos(lat*R))}return [lat,lon]}
+const rows=t=>t.split(/\r?\n/).map(r=>r.split(/[,;\t]/).map(s=>s.trim().replace(/^"|"$/g,'')));
+function chain(E,N){let best=null;for(let i=1;i<S.al.length;i++){const a=S.al[i-1],b=S.al[i],x=b.e-a.e,y=b.n-a.n,L=x*x+y*y;if(!L)continue;
+ const t=Math.max(0,Math.min(1,((E-a.e)*x+(N-a.n)*y)/L)),d=Math.hypot(E-a.e-t*x,N-a.n-t*y);
+ if(!best||d<best.d)best={d,ch:a.c+t*(b.c-a.c),side:x*(N-a.n)-y*(E-a.e)>0?'L':'R'}}
+ return best?` Ch ${Math.floor(best.ch/1000)}+${(best.ch%1000).toFixed(2).padStart(6,'0')}, ${best.d.toFixed(2)} m ${best.side}`:''}
+function list(){const q=$('find').value.toLowerCase();$('pt').innerHTML='';S.pts.forEach((p,i)=>{const n=p.id+' '+p.d+chain(p.e,p.n).split(',')[0];if(n.toLowerCase().includes(q))$('pt').add(new Option(n,i))});draw()}
+$('fp').onchange=async e=>{const en=$('order').value=='EN';S.pts=rows(await e.target.files[0].text()).map(r=>({id:r[0],e:+r[en?1:2],n:+r[en?2:1],z:r[3]||'',d:r.slice(4).join(' ')})).filter(p=>p.e&&p.n);S.dE=S.dN=0;save();list();$('info').textContent=S.pts.length+' points loaded'};
+$('fa').onchange=async e=>{const en=$('order').value=='EN';S.al=rows(await e.target.files[0].text()).map(r=>({c:parseFloat(r[0].replace('+','')),e:+r[en?1:2],n:+r[en?2:1]})).filter(p=>!isNaN(p.c)&&p.e&&p.n);save();draw();$('info').textContent=S.al.length+' alignment rows loaded'};
+function tone(freq,dur){if(!ac||muted)return;const o=ac.createOscillator();o.frequency.value=freq;o.connect(ac.destination);o.start();o.stop(ac.currentTime+dur)}
+function hold(on){if(on&&!osc&&ac&&!muted){osc=ac.createOscillator();osc.type='square';osc.frequency.value=1760;osc.connect(ac.destination);osc.start()}else if(!on&&osc){osc.stop();osc=null}}
+function state(){const p=S.pts[$('pt').value];if(!p||!me)return null;const x=p.e-(me.e+S.dE),y=p.n-(me.n+S.dN),d=Math.hypot(x,y),tol=+$('tol').value;
+ const good=me.acc<=Math.max(tol*2,.1);return{p,x,y,d,good,hit:good&&d<=tol}}
+function draw(){const g=$('c').getContext('2d'),s=state(),p=S.pts[$('pt').value],css=v=>getComputedStyle(document.body).getPropertyValue(v);
+ g.clearRect(0,0,600,600);if(!p)return;
+ if(all||!s){const set=all?S.al.map(a=>[a.e,a.n]).concat(S.pts.map(q=>[q.e,q.n])):S.pts.filter(q=>Math.hypot(q.e-p.e,q.n-p.n)<60).map(q=>[q.e,q.n]);
+  const xs=set.map(q=>q[0]),ys=set.map(q=>q[1]),cx=(Math.min(...xs)+Math.max(...xs))/2,cy=(Math.min(...ys)+Math.max(...ys))/2;
+  const k=500/Math.max(Math.max(...xs)-Math.min(...xs),Math.max(...ys)-Math.min(...ys),20),P=(e,n)=>[300+k*(e-cx),300-k*(n-cy)];
+  g.strokeStyle=css('--line');g.lineWidth=6;g.beginPath();S.al.forEach((a,i)=>g[i?'lineTo':'moveTo'](...P(a.e,a.n)));g.stroke();
+  const dot=(q,col,r)=>{g.fillStyle=css(col);g.beginPath();g.arc(...P(q.e,q.n),r,0,7);g.fill()};
+  S.pts.forEach(q=>dot(q,'--fg',6));dot(p,'--hi',12);if(me)dot({e:me.e+S.dE,n:me.n+S.dN},'--ok',10);
+  g.fillStyle=css('--fg');g.font='24px system-ui';g.fillText('North up',12,30);
+  if(!me){$('dist').textContent='--';$('info').textContent=p.id+' '+p.d+chain(p.e,p.n)+(gpsMsg?'. '+gpsMsg:'')}
+  if(all||!s)return}
+ const hd=me.course??compass??0,rot=-hd*R,k=240/Math.max(s.d,.2),P=(x,y)=>[300+k*(x*Math.cos(rot)-y*Math.sin(rot)),300-k*(x*Math.sin(rot)+y*Math.cos(rot))];
+ const cur=[p.e-s.x,p.n-s.y],line=(pts,col,w)=>{g.strokeStyle=col;g.lineWidth=w;g.beginPath();pts.forEach((q,i)=>g[i?'lineTo':'moveTo'](...P(q[0]-cur[0],q[1]-cur[1])));g.stroke()};
+ line(S.al.map(a=>[a.e,a.n]),css('--line'),6);line([cur,[p.e,p.n]],css('--hi'),8);
+ const t=P(s.x,s.y);g.fillStyle=css(s.hit?'--ok':'--hi');g.beginPath();g.arc(...t,18,0,7);g.fill();
+ g.fillStyle=css('--fg');g.beginPath();g.moveTo(300,270);g.lineTo(320,322);g.lineTo(300,310);g.lineTo(280,322);g.fill();
+ const brg=(Math.atan2(s.x,s.y)/R+360)%360;
+ $('dist').textContent=s.d<10?s.d.toFixed(2)+' m':s.d.toFixed(0)+' m';document.body.className=s.hit?'hit':'';
+ $('info').innerHTML=(s.hit?'<b>Point reached</b><br>':'')+`Bearing ${brg.toFixed(0)}°, go N ${s.y.toFixed(2)}, E ${s.x.toFixed(2)}<br>GPS accuracy ±${me.acc.toFixed(2)} m${s.good?'':' (too coarse to mark)'}<br>${chain(p.e,p.n)}`}
+setInterval(()=>{const s=state();hold(s&&s.hit);if(s&&!s.hit&&s.d<=+$('near').value){const gap=150+600*s.d/+$('near').value;if(Date.now()-last>gap){last=Date.now();tone(880,.08)}}},100);
+const orient=e=>{if(e.webkitCompassHeading!=null)compass=e.webkitCompassHeading;else if(e.absolute&&e.alpha!=null)compass=360-e.alpha;draw()};
+$('go').onclick=async()=>{ac=ac||new AudioContext();ac.resume();tone(880,.1);
+ try{await DeviceOrientationEvent.requestPermission?.()}catch(e){}
+ addEventListener('deviceorientationabsolute',orient);addEventListener('deviceorientation',orient);
+ navigator.wakeLock?.request('screen').catch(()=>{});
+ if(watch!=null)navigator.geolocation.clearWatch(watch);gpsMsg='';$('go').textContent='Running';
+ watch=navigator.geolocation.watchPosition(g=>{const c=g.coords,[e,n]=toGrid(c.latitude,c.longitude);me={e,n,acc:c.accuracy,course:c.speed>.7?c.heading:null};draw()},
+  e=>{gpsMsg=e.code==1?'Location is blocked. Tap the icon beside the web address, allow Location, then press Retry GPS':'Waiting for GPS. Go into the open and press Retry GPS';
+  $('info').textContent=gpsMsg;$('go').textContent='Retry GPS'},{enableHighAccuracy:true,maximumAge:0})};
+$('view').onclick=()=>{all=!all;$('view').textContent=all?'Back to selected point':'Show whole road';draw()};
+$('demo').onclick=()=>{S={pts:[],al:[],dE:0,dN:0};
+ for(let c=0;c<=30000;c+=10)S.al.push({c,e:660000+c*.85,n:8280000+c*.45+600*Math.sin(c/2500)});
+ [2400,7850,13200,19600,26750].forEach((ch,b)=>{const a=S.al[ch/10],z=S.al[ch/10+1],L=Math.hypot(z.e-a.e,z.n-a.n),x=(z.e-a.e)/L,y=(z.n-a.n)/L;
+  ['ABUT A','PIER','ABUT B'].forEach((part,i)=>[-4,0,4].forEach((o,j)=>{const t=(i-1)*12;S.pts.push({id:`BR${b+1}-${i*3+j+1}`,d:part+' CASING '+(j+1),e:a.e+x*t-y*o,n:a.n+y*t+x*o,z:''})}))});
+ $('find').value='';save();list()};
+$('mute').onclick=()=>{muted=!muted;hold(false);$('mute').textContent=muted?'Sound off':'Sound on'};
+$('cal').onclick=()=>{const p=S.pts[$('pt').value];if(!p||!me)return;S.dE=p.e-me.e;S.dN=p.n-me.n;save();draw()};
+$('kml').onclick=()=>{const x=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;'),ll=(e,n)=>{const[a,o]=toLL(e,n);return o.toFixed(8)+','+a.toFixed(8)};
+ const k=`<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document>`+S.pts.map(p=>`<Placemark><name>${x(p.id+' '+p.d)}</name><description>${chain(p.e,p.n)}</description><Point><coordinates>${ll(p.e,p.n)}</coordinates></Point></Placemark>`).join('')+(S.al.length?`<Placemark><name>Alignment</name><LineString><tessellate>1</tessellate><coordinates>${S.al.map(a=>ll(a.e,a.n)).join(' ')}</coordinates></LineString></Placemark>`:'')+'</Document></kml>';
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([k],{type:'application/vnd.google-earth.kml+xml'}));a.download='road.kml';a.click()};
+$('find').oninput=list;$('pt').onchange=$('datum').onchange=$('zone').onchange=draw;list();
+</script></body></html>
